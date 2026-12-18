@@ -4,6 +4,10 @@ import { Message } from './entities/message.entity';
 import { MessagesService } from './messages.service';
 import { MessageKeysService } from './message-keys.service';
 import { MessagesController } from './messages.controller';
+import { QuestionSessionController } from './question-session.controller';
+import { QuestionSessionService } from './question-session.service';
+import { QuestionSession } from './entities/question-session.entity';
+import { QuestionSubmission } from './entities/question-submission.entity';
 import { User } from '../user/entities/user.entity';
 import { AnonymousConfession } from '../confession/entities/confession.entity';
 import { UserAnonymousUser } from '../user/entities/user-anonymous-link.entity';
@@ -21,11 +25,18 @@ import { MessageRepository } from './repository/message.repository';
       UserAnonymousUser,
       AnonymousUser,
       OutboxEvent,
+      QuestionSession,
+      QuestionSubmission,
     ]),
     UserModule,
   ],
-  providers: [MessagesService, MessageKeysService, MessageRepository],
-  controllers: [MessagesController],
-  exports: [MessagesService],
+  providers: [
+    MessagesService,
+    MessageKeysService,
+    MessageRepository,
+    QuestionSessionService,
+  ],
+  controllers: [MessagesController, QuestionSessionController],
+  exports: [MessagesService, QuestionSessionService],
 })
 export class MessagesModule {}
