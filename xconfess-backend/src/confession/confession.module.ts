@@ -20,6 +20,7 @@ import { ConfessionViewCacheService } from './confession-view-cache.service';
 import { TagService } from './tag.service';
 import { ConfessionSchedulerService } from './confession-scheduler.service';
 import { ConfessionIdempotencyService } from './confession-idempotency.service';
+import { ConfessionRevisionService } from './confession-revision.service';
 import { ReactionModule } from '../reaction/reaction.module';
 import { AnonymousContextMiddleware } from '../middleware/anonymous-context.middleware';
 import { ModerationModule } from '../moderation/moderation.module';
@@ -28,6 +29,10 @@ import { StellarModule } from '../stellar/stellar.module';
 import { SearchDiscoveryModule } from '../search-discovery/search-discovery.module';
 import { TopicModule } from '../topic/topic.module';
 import { AnomalyDetectionModule } from '../anomaly/anomaly-detection.module';
+import { ConfessionRevision } from './entities/confession-revision.entity';
+import { TopicSubscription } from './entities/topic-subscription.entity';
+import { TopicSubscriptionService } from './topic-subscription.service';
+import { TopicSubscriptionController } from './topic-subscription.controller';
 // In-memory mock Redis for development without Redis server
 const REDIS_TOKEN = 'default_IORedisModuleConnectionToken';
 class MockRedis {
@@ -73,6 +78,8 @@ class MockRedis {
       ConfessionTag,
       ConfessionIdempotencyRecord,
       PublicationOutboxEvent,
+      ConfessionRevision,
+      TopicSubscription,
     ]),
 
     forwardRef(() => ReactionModule),
@@ -83,7 +90,7 @@ class MockRedis {
     TopicModule,
     AnomalyDetectionModule,
   ],
-  controllers: [ConfessionController],
+  controllers: [ConfessionController, TopicSubscriptionController],
   providers: [
     ConfessionService,
     AnonymousConfessionRepository,
@@ -92,6 +99,8 @@ class MockRedis {
     ConfessionSchedulerService,
     ConfessionIdempotencyService,
     PublicationOutboxService,
+    ConfessionRevisionService,
+    TopicSubscriptionService,
     { provide: 'VIEW_CACHE_EXPIRY', useValue: 60 * 60 },
     // Mock Redis provider for development without Redis server
     { provide: REDIS_TOKEN, useValue: new MockRedis() },
@@ -102,6 +111,8 @@ class MockRedis {
     ConfessionSchedulerService,
     ConfessionIdempotencyService,
     PublicationOutboxService,
+    ConfessionRevisionService,
+    TopicSubscriptionService,
   ],
 })
 export class ConfessionModule implements NestModule {

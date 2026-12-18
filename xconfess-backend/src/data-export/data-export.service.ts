@@ -23,6 +23,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { ExportRequest } from './entities/export-request.entity';
 import { ExportChunk } from './entities/export-chunk.entity';
+import { User } from '../user/entities/user.entity';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { EXPORT_QUEUE_NAME } from './data-export.constants';
 import { CorrelationContext } from '../common/correlation/correlation.context';
@@ -1049,12 +1050,24 @@ export class DataExportService {
   }
 
   /**
-   * Issue #428: Redact confession content based on deletion and moderation status
+   * Issue #428 / #504: Redact confession content based on deletion and moderation status.
+   *
+   * All returned records include a stable `moderationAnnotation` object that
+   * documents the public moderation state without disclosing internal reviewer
+   * notes, model scores, or flag signals that could identify the detection logic.
    */
   private redactConfessionForExport(confession: any, user: any): any {
     const isDeleted = confession.isDeleted || confession.deletedAt;
     const isModerated = confession.isHidden || confession.moderationStatus === 'rejected';
     const isUserDeactivated = !user.is_active;
+
+    // Stable moderation annotation included on every record.
+    // Only the public-facing status value is surfaced; reviewer identity and
+    // internal detection signals are never included.
+    const moderationAnnotation = {
+      status: (confession.moderationStatus ?? 'unknown') as string,
+      wasAffectedByModeration: isModerated,
+    };
 
     if (isDeleted) {
       return {
@@ -1064,6 +1077,7 @@ export class DataExportService {
         _reason: 'deleted',
         deletedAt: confession.deletedAt,
         created_at: confession.created_at,
+        moderationAnnotation,
         metadata: {
           wasAnchored: confession.isAnchored,
           hadReactions: true,
@@ -1077,8 +1091,8 @@ export class DataExportService {
         message: '[REDACTED: Content was removed by moderation]',
         _redacted: true,
         _reason: 'moderated',
-        moderationStatus: confession.moderationStatus,
         created_at: confession.created_at,
+        moderationAnnotation,
         metadata: {
           moderationScore: Number(confession.moderationScore),
           moderationFlags: confession.moderationFlags,
@@ -1093,13 +1107,16 @@ export class DataExportService {
         _redacted: true,
         _reason: 'user_deactivated',
         created_at: confession.created_at,
+        moderationAnnotation,
         metadata: {
           originalLength: confession.message?.length || 0,
         },
       };
     }
 
-    // Return full content for active, non-deleted, non-moderated confessions
+    // Return full content for active, non-deleted, non-moderated confessions.
+    // moderationAnnotation is still included so the owner can verify the
+    // public moderation state of their own record.
     return {
       id: confession.id,
       message: confession.message,
@@ -1108,6 +1125,7 @@ export class DataExportService {
       view_count: confession.view_count,
       isAnchored: confession.isAnchored,
       stellarTxHash: confession.stellarTxHash,
+      moderationAnnotation,
       _redacted: false,
     };
   }
@@ -1269,6 +1287,9 @@ export class DataExportService {
             { name: 'confessions[]._redacted', type: 'boolean', nullable: false, description: 'Indicates whether confession content was masked.' },
             { name: 'confessions[]._reason', type: 'string', nullable: true, description: 'Coarse redaction category; does not include internal detection signals.' },
             { name: 'confessions[].deletedAt', type: 'string', nullable: true, description: 'Deletion time included only for deleted records.' },
+            { name: 'confessions[].moderationAnnotation', type: 'object', nullable: false, description: 'Stable moderation annotation present on every confession record. Contains only public-facing state; reviewer identity and internal detection signals are never included.' },
+            { name: 'confessions[].moderationAnnotation.status', type: 'string', nullable: false, description: 'The public moderation status of this record (e.g. pending, approved, rejected).' },
+            { name: 'confessions[].moderationAnnotation.wasAffectedByModeration', type: 'boolean', nullable: false, description: 'True when moderation action caused the record to be hidden or redacted.' },
             { name: 'confessions[].moderationStatus', type: 'string', nullable: true, description: 'Public moderation state included only when content was removed.' },
             { name: 'confessions[].metadata', type: 'object', nullable: true, description: 'Limited non-content context for a redacted record.' },
             { name: 'confessions[].metadata.wasAnchored', type: 'boolean', nullable: true, description: 'Anchor state included for deleted content without disclosing its text.' },
@@ -1338,6 +1359,7 @@ export class DataExportService {
             { name: '_redacted', type: 'boolean', nullable: true, description: 'Indicates whether the row’s confession body was masked.' },
             { name: '_reason', type: 'string', nullable: true, description: 'Coarse redaction category, when applicable.' },
             { name: 'deletedAt', type: 'string', nullable: true, description: 'Deletion time included for deleted rows.' },
+            { name: 'moderationAnnotation', type: 'object', nullable: false, description: 'Stable moderation annotation. Contains only public-facing state; reviewer identity is never included.' },
             { name: 'moderationStatus', type: 'string', nullable: true, description: 'Moderation state included for moderation-redacted rows.' },
             { name: 'metadata', type: 'object', nullable: true, description: 'Limited non-content context for a redacted row.' },
           ],

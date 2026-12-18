@@ -61,6 +61,7 @@ import { SearchOutboxAction } from '../search-discovery/entities/search-index-ou
 import { TopicService } from '../topic/topic.service';
 import { Tag } from './entities/tag.entity';
 import { randomBytes } from 'crypto';
+import { ConfessionRevisionService } from './confession-revision.service';
 
 export interface ArchiveActor {
   id?: string | number | null;
@@ -92,6 +93,8 @@ export class ConfessionService {
     private readonly searchOutboxService?: SearchIndexOutboxService,
     @Optional()
     private readonly topicService?: TopicService,
+    @Optional()
+    private readonly confessionRevisionService?: ConfessionRevisionService,
   ) {}
 
   private get aesKey(): string {
@@ -590,7 +593,7 @@ export class ConfessionService {
     return response;
   }
 
-  async update(id: string, dto: UpdateConfessionDto) {
+  async update(id: string, dto: UpdateConfessionDto, editorAnonUserId?: string) {
     const existing = await this.confessionRepo.findOne({
       where: { id, isDeleted: false },
     });
@@ -604,16 +607,31 @@ export class ConfessionService {
       const moderationResult =
         await this.aiModerationService.moderateContent(sanitized);
 
-      dto.message = encryptConfession(sanitized, this.aesKey);
-      assertEncryptedBeforeSave(dto.message);
-      await this.confessionRepo.update(id, {
-        ...dto,
-        moderationScore: moderationResult.score,
-        moderationFlags: moderationResult.flags as any,
-        moderationStatus: moderationResult.status as any,
-        requiresReview: moderationResult.requiresReview,
-        isHidden: moderationResult.status === ModerationStatus.REJECTED,
-        moderationDetails: moderationResult.details,
+      const encryptedNew = encryptConfession(sanitized, this.aesKey);
+      assertEncryptedBeforeSave(encryptedNew);
+
+      // Record the previous version atomically with the update
+      await this.confessionRepo.manager.transaction(async (manager) => {
+        if (this.confessionRevisionService) {
+          const previousPlaintext = decryptConfession(existing.message, this.aesKey);
+          await this.confessionRevisionService.recordRevision(
+            manager,
+            id,
+            previousPlaintext,
+            editorAnonUserId ?? existing.anonymousUserId ?? null,
+            'owner_edit',
+          );
+        }
+        await manager.update(AnonymousConfession, id, {
+          ...dto,
+          message: encryptedNew,
+          moderationScore: moderationResult.score,
+          moderationFlags: moderationResult.flags as any,
+          moderationStatus: moderationResult.status as any,
+          requiresReview: moderationResult.requiresReview,
+          isHidden: moderationResult.status === ModerationStatus.REJECTED,
+          moderationDetails: moderationResult.details,
+        });
       });
 
       // Log the moderation
@@ -646,6 +664,12 @@ export class ConfessionService {
         deletedAt: new Date(),
         deletedBy: deletedBy || null,
       });
+
+      // Apply retention policy: redact all revision history when the
+      // parent is deleted so prior text cannot be recovered.
+      if (this.confessionRevisionService) {
+        await this.confessionRevisionService.redactRevisions(id, manager);
+      }
 
       if (this.searchOutboxService) {
         await this.searchOutboxService.enqueueIndexChange(
