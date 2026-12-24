@@ -17,6 +17,7 @@ describe('EmailNotificationService', () => {
   let service: EmailNotificationService;
   let configService: ConfigService;
   let mockPreferenceRepository: any;
+  let mockNotificationRepository: any;
   let mockUserRepository: { findOne: jest.Mock };
   let mockNotificationRepository: { findOne: jest.Mock; update: jest.Mock };
   let mockTransporter: any;
@@ -31,8 +32,16 @@ describe('EmailNotificationService', () => {
     mockPreferenceRepository = {
       findOne: jest.fn(),
     };
-    mockUserRepository = {
+    mockNotificationRepository = {
       findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    mockUserRepository = {
+      findOne: jest.fn().mockResolvedValue({
+        emailVerified: true,
+        privacySettings: {},
+        notificationPreferences: {},
+      }),
     };
     mockNotificationRepository = {
       findOne: jest.fn(),
@@ -62,6 +71,10 @@ describe('EmailNotificationService', () => {
         {
           provide: getRepositoryToken(NotificationPreference),
           useValue: mockPreferenceRepository,
+        },
+        {
+          provide: getRepositoryToken(Notification),
+          useValue: mockNotificationRepository,
         },
         {
           provide: getRepositoryToken(User),
@@ -109,6 +122,28 @@ describe('EmailNotificationService', () => {
       await service.sendEmail(jobData);
 
       expect(mockTransporter.sendMail).not.toHaveBeenCalled();
+    });
+
+    it('rechecks consent and current channel preferences before a retry', async () => {
+      mockPreferenceRepository.findOne.mockResolvedValue(basePreference);
+      mockUserRepository.findOne.mockResolvedValue({
+        emailVerified: true,
+        privacySettings: { dataProcessingConsent: false },
+        notificationPreferences: {},
+      });
+
+      await expect(
+        service.getEmailDeliveryBlockReason(jobData),
+      ).resolves.toBe('consent_withdrawn');
+
+      mockUserRepository.findOne.mockResolvedValue({
+        emailVerified: true,
+        privacySettings: {},
+        notificationPreferences: { messages: { email: false } },
+      });
+      await expect(
+        service.getEmailDeliveryBlockReason(jobData),
+      ).resolves.toBe('current_channel_preference_disabled');
     });
 
     it('should not send email if email notifications are disabled globally', async () => {
@@ -219,6 +254,39 @@ describe('EmailNotificationService', () => {
       );
       expect(mailOptions.html).not.toContain('You got a new message');
       expect(mailOptions.text).not.toContain('You got a new message');
+    });
+
+    it('resolves and safely delivers the older notification-reference payload', async () => {
+      mockPreferenceRepository.findOne.mockResolvedValue(basePreference);
+      mockNotificationRepository.findOne.mockResolvedValue({
+        id: 'notification-old',
+        userId: 'user-id-123',
+        type: NotificationType.NEW_MESSAGE,
+        title: 'Legacy queue message',
+        message: 'Resolved from the owned notification row',
+        metadata: {},
+        isEmailSent: false,
+      });
+
+      await service.sendEmail({
+        userId: 'user-id-123',
+        notificationId: 'notification-old',
+      } as NotificationJobData);
+
+      expect(mockNotificationRepository.findOne).toHaveBeenCalledWith({
+        where: {
+          id: 'notification-old',
+          userId: 'user-id-123',
+        },
+      });
+      expect(mockTransporter.sendMail).toHaveBeenCalledTimes(1);
+      expect(mockTransporter.sendMail.mock.calls[0][0].text).toContain(
+        'Resolved from the owned notification row',
+      );
+      expect(mockNotificationRepository.update).toHaveBeenCalledWith(
+        'notification-old',
+        expect.objectContaining({ isEmailSent: true }),
+      );
     });
 
     it('should send a message batch email with correct template', async () => {

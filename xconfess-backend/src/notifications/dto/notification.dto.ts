@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   IsNumber,
+  IsObject,
   Min,
   Max,
   IsObject,

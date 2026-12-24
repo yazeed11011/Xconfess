@@ -287,6 +287,7 @@ export class NotificationGateway
         );
         return;
       }
+
       this.logger.error(
         `Failed to sync unread notification count for user ${userId}`,
         error,
@@ -296,6 +297,20 @@ export class NotificationGateway
         timestamp: new Date().toISOString(),
       });
     }
+  }
+
+  async syncUser(userId: string): Promise<void> {
+    if (!this.server) return;
+    const result = await this.notificationService.getUserNotifications(userId, {
+      page: 1,
+      limit: 20,
+      unreadOnly: true,
+    });
+    this.server.to(`${USER_ROOM_PREFIX}${userId}`).emit('notifications:sync', {
+      notifications: result.notifications,
+      unreadCount: result.unreadCount,
+      timestamp: new Date().toISOString(),
+    });
   }
 
   /**

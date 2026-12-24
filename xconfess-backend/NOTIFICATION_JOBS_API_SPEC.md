@@ -15,6 +15,24 @@ All endpoints require:
 
 ## Endpoints
 
+### User history cleanup and effective settings
+
+The authenticated user notification API additionally provides:
+
+- `DELETE /notifications/history?retentionDays=90&limit=50` to remove one
+  bounded batch of the caller's old activity notifications. Supported
+  retention days are `0`, `30`, `90`, `180`, and `365`; `0` clears all
+  eligible history. The batch limit is 1–100, default 50. System notices and
+  audit records are excluded. The response contains `removedCount`,
+  `unreadCount`, `hasMore`, and `retentionDays`. Repeat while `hasMore` is true.
+- `GET /notifications/preferences/effective` to read saved preferences with
+  effective channel status, and `PUT` to update the caller's settings. Channel
+  status is `enabled`, `disabled`, or `unverified`; summaries only represent
+  server-confirmed preferences.
+
+See `docs/notification-delivery-reliability.md` for the event retention
+classes, compatibility fixture migration rules, and bounded cleanup details.
+
 ### 1. List Failed Notification Jobs
 
 **Endpoint**: `GET /admin/notifications/dlq`

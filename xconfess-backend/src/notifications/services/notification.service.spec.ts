@@ -237,7 +237,9 @@ describe('NotificationService', () => {
         expect.objectContaining({
           notificationId: 'notif-1',
           userId: 'user-1',
-          correlationId: expect.any(String),
+          type: NotificationType.NEW_MESSAGE,
+          title: 'Title',
+          message: 'Message',
         }),
         { jobId: 'email-notif-1' },
       );
@@ -497,6 +499,119 @@ describe('NotificationService', () => {
       await expect(
         service.shouldDeliverEmail('1', NotificationType.NEW_MESSAGE),
       ).rejects.toThrow('database unavailable');
+    });
+
+    describe('clearNotificationHistory', () => {
+      it('deletes only a bounded owner-scoped batch and returns a fresh unread count', async () => {
+        notificationRepoMock.find.mockResolvedValue([
+          { id: 'old-1' },
+          { id: 'old-2' },
+        ]);
+        notificationRepoMock.delete.mockResolvedValue({ affected: 2 });
+        notificationRepoMock.count
+          .mockResolvedValueOnce(3)
+          .mockResolvedValueOnce(4);
+
+        const result = await service.clearNotificationHistory('owner-1', 90, 2);
+
+        expect(notificationRepoMock.find).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ userId: 'owner-1' }),
+            take: 2,
+            order: { createdAt: 'ASC' },
+          }),
+        );
+        const selectedTypes =
+          notificationRepoMock.find.mock.calls[0][0].where.type._value;
+        expect(selectedTypes).not.toContain(NotificationType.SYSTEM);
+        expect(selectedTypes).toContain(NotificationType.MESSAGE_BATCH);
+        expect(notificationRepoMock.delete).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: 'owner-1',
+            id: expect.any(Object),
+          }),
+        );
+        expect(result).toMatchObject({
+          removedCount: 2,
+          unreadCount: 3,
+          hasMore: true,
+          retentionDays: 90,
+        });
+      });
+
+      it('is safe to retry after matching notifications have already been removed', async () => {
+        notificationRepoMock.find.mockResolvedValue([]);
+        notificationRepoMock.count
+          .mockResolvedValueOnce(0)
+          .mockResolvedValueOnce(0);
+
+        await expect(
+          service.clearNotificationHistory('owner-1', 90, 50),
+        ).resolves.toMatchObject({
+          removedCount: 0,
+          unreadCount: 0,
+          hasMore: false,
+        });
+        expect(notificationRepoMock.delete).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('effective notification preferences', () => {
+      it('returns channel state and verification from persisted server policy', async () => {
+        preferenceRepoMock.findOne.mockResolvedValue({
+          userId: '1',
+          enableInAppNotifications: false,
+          enableEmailNotifications: true,
+          emailAddress: 'verified@example.test',
+          enableQuietHours: false,
+        });
+        userRepoMock.findOne.mockResolvedValue({
+          id: 1,
+          emailVerified: false,
+          notificationPreferences: {
+            comments: { inApp: true, email: true, push: false },
+            reaction: false,
+          },
+        });
+
+        const result = await service.getEffectiveNotificationPolicy('1');
+
+        expect(result.preferences.comments).toEqual({
+          inApp: true,
+          email: true,
+          push: false,
+        });
+        expect(result.effective.categories.comments).toMatchObject({
+          inApp: { enabled: false, status: 'disabled' },
+          email: { enabled: false, status: 'unverified' },
+          push: { enabled: false, status: 'disabled' },
+        });
+        expect(result.preferences.reactions).toEqual({
+          inApp: false,
+          email: false,
+          push: false,
+        });
+      });
+
+      it('persists only allowed settings on the authenticated user record', async () => {
+        const user = { id: 1, notificationPreferences: { comments: { email: true } } };
+        userRepoMock.findOne.mockResolvedValue(user);
+
+        await service.updateEffectiveNotificationPreferences('1', {
+          comments: { email: false },
+          enableQuietHours: true,
+        });
+
+        expect(userRepoMock.save).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 1,
+            notificationPreferences: {
+              comments: { email: false },
+              enableQuietHours: true,
+            },
+          }),
+        );
+      });
     });
   });
 

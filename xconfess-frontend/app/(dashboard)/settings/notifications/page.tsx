@@ -113,6 +113,10 @@ export default function NotificationSettingsPage() {
     useState<NotificationPreferences>(DEFAULT_PREFS);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cleanupDays, setCleanupDays] = useState(90);
+  const [cleaning, setCleaning] = useState(false);
+  const [confirmingCleanup, setConfirmingCleanup] = useState(false);
+  const [cleanupMessage, setCleanupMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [emailAddressVerified, setEmailAddressVerified] = useState(false);
   const [emailToVerify, setEmailToVerify] = useState("");
@@ -428,6 +432,7 @@ export default function NotificationSettingsPage() {
                   {CHANNELS.map((ch) => (
                     <td key={ch.key} className="p-4 text-center">
                       <button
+                        type="button"
                         onClick={() => toggleChannel(cat.key, ch.key)}
                         disabled={
                           (ch.key === "email" && !emailAddressVerified) ||
@@ -544,7 +549,7 @@ export default function NotificationSettingsPage() {
       </section>
 
       {/* Quiet Hours */}
-      <div className="bg-zinc-900 rounded-xl border border-zinc-800 p-6 mb-6">
+      <div id="quiet-hours" className="bg-zinc-900 rounded-xl border border-zinc-800 p-6 mb-6">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <Moon className="w-6 h-6 text-indigo-400" />
@@ -580,8 +585,9 @@ export default function NotificationSettingsPage() {
           <div className="flex flex-wrap gap-4 mt-4">
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-gray-400" />
-              <label className="text-sm text-gray-300">From:</label>
+              <label htmlFor="quiet-hours-start" className="text-sm text-gray-300">From:</label>
               <input
+                id="quiet-hours-start"
                 type="time"
                 value={preferences.quietHoursStart || "22:00"}
                 onChange={(e) =>
@@ -595,8 +601,9 @@ export default function NotificationSettingsPage() {
             </div>
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-gray-400" />
-              <label className="text-sm text-gray-300">To:</label>
+              <label htmlFor="quiet-hours-end" className="text-sm text-gray-300">To:</label>
               <input
+                id="quiet-hours-end"
                 type="time"
                 value={preferences.quietHoursEnd || "08:00"}
                 onChange={(e) =>
@@ -629,6 +636,63 @@ export default function NotificationSettingsPage() {
           </div>
         )}
       </div>
+
+      <section aria-labelledby="notification-history-heading" className="bg-zinc-900 rounded-xl border border-zinc-800 p-6 mb-6">
+        <h2 id="notification-history-heading" className="text-lg font-semibold text-white">
+          Notification history
+        </h2>
+        <p className="text-sm text-gray-400 mt-1">
+          Clear only your older activity notifications. System notices and audit records are retained.
+          Each action processes at most 50 notifications.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <label htmlFor="notification-retention" className="text-sm text-gray-300">
+            Remove:
+          </label>
+          <select
+            id="notification-retention"
+            value={cleanupDays}
+            onChange={(event) => setCleanupDays(Number(event.target.value))}
+            className="bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white"
+          >
+            {RETENTION_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setConfirmingCleanup(true)}
+            disabled={cleaning || confirmingCleanup}
+            className="px-4 py-2 bg-zinc-700 hover:bg-zinc-600 disabled:opacity-50 rounded-lg text-white"
+          >
+            Clear history
+          </button>
+          {confirmingCleanup && (
+            <div className="w-full" role="group" aria-label="Confirm notification history cleanup">
+              <p className="text-sm text-amber-200">
+                This permanently removes the selected activity history in batches of 50.
+              </p>
+              <button
+                type="button"
+                onClick={handleClearHistory}
+                disabled={cleaning}
+                className="mt-2 mr-2 px-4 py-2 bg-red-700 hover:bg-red-600 disabled:opacity-50 rounded-lg text-white"
+              >
+                {cleaning ? 'Clearing…' : 'Confirm clear history'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingCleanup(false)}
+                disabled={cleaning}
+                className="mt-2 px-4 py-2 bg-zinc-700 hover:bg-zinc-600 disabled:opacity-50 rounded-lg text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+        {cleanupMessage && <p role="status" className="mt-3 text-sm text-gray-300">{cleanupMessage}</p>}
+      </section>
 
       {/* Save Button */}
       <button

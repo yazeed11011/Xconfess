@@ -68,13 +68,13 @@ export class NotificationPreference {
   enableQuietHours: boolean;
 
   @Column({ type: 'time', nullable: true })
-  quietHoursStart: string; // Format: 'HH:MM:SS'
+  quietHoursStart: string | null; // Format: 'HH:MM:SS'
 
   @Column({ type: 'time', nullable: true })
-  quietHoursEnd: string; // Format: 'HH:MM:SS'
+  quietHoursEnd: string | null; // Format: 'HH:MM:SS'
 
   @Column({ type: 'varchar', nullable: true })
-  timezone: string; // e.g., 'America/New_York'
+  timezone: string | null; // e.g., 'America/New_York'
 
   @Column({
     name: 'topic_preferences',

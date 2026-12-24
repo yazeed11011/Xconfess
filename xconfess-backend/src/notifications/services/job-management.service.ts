@@ -13,7 +13,10 @@ import {
   NotificationJobData,
 } from '../processors/notification.processor';
 import { getDlqRetentionConfig } from '../../config/dlq-retention.config';
+import { EmailNotificationService } from './email-notification.service';
+import { parseNotificationJobData } from '../notification-event-contract';
 
+const MAX_REPLAY_BATCH_SIZE = 100;
 export interface DlqJobFilter {
   failedAfter?: string;
   failedBefore?: string;
@@ -62,6 +65,7 @@ export class JobManagementService {
     private readonly configService: ConfigService,
     private readonly appLogger: AppLogger,
     private readonly auditLogService: AuditLogService,
+    private readonly emailNotificationService: EmailNotificationService,
   ) {}
 
   async listDlqJobs(page = 1, limit = 20, filter?: DlqJobFilter) {
@@ -168,11 +172,63 @@ export class JobManagementService {
     reason?: string,
     context?: AuditLogContext,
   ) {
-    const job = await this.dlq.getJob(jobId);
-    if (!job) throw new NotFoundException(`DLQ job ${jobId} not found`);
+    let job: Job<NotificationJobData> | undefined;
+    try {
+      job = await this.dlq.getJob(jobId);
+    } catch (error) {
+      await this.auditLogService.logNotificationDlqReplay(
+        actorId,
+        {
+          replayType: 'single',
+          queue: NOTIFICATION_QUEUE,
+          jobId,
+          targetJobIds: [jobId],
+          outcomes: [{ jobId, outcome: 'failed', reason: 'queue_unavailable' }],
+          summary: {
+            attempted: 1,
+            replayed: 0,
+            deduplicated: 0,
+            failed: 1,
+            noOp: false,
+          },
+        },
+        context,
+      );
+      throw error;
+    }
+    if (!job) {
+      await this.auditLogService.logNotificationDlqReplay(
+        actorId,
+        {
+          replayType: 'single',
+          queue: NOTIFICATION_QUEUE,
+          jobId,
+          targetJobIds: [jobId],
+          outcomes: [{ jobId, outcome: 'failed', reason: 'not_found' }],
+          summary: {
+            attempted: 1,
+            replayed: 0,
+            deduplicated: 0,
+            failed: 1,
+            noOp: false,
+          },
+          reasonPresent: Boolean(reason),
+        },
+        context,
+      );
+      throw new NotFoundException(`DLQ job ${jobId} not found`);
+    }
 
     const operationId = this.buildOperationId('single-replay', actorId);
-    const outcome = await this.replayJobSafely(job);
+    const outcome = await this.replayJobSafely(job).catch<DlqReplayOutcome>(
+      () => ({
+        jobId: String(job.id),
+        originalJobId: this.getOriginalJobId(job),
+        replayJobId: this.buildReplayJobId(job),
+        outcome: 'failed',
+        error: 'operation_failed',
+      }),
+    );
     const summary = this.buildReplaySummary([outcome]);
 
     await this.auditLogService.logNotificationDlqReplay(actorId, {
@@ -182,9 +238,9 @@ export class JobManagementService {
       jobId: String(job.id),
       targetJobIds: [String(job.id)],
       targetJobs: [this.toAuditTarget(job)],
-      outcomes: [toAuditRecord(outcome)],
+      outcomes: [this.toAuditOutcome(outcome)],
       summary,
-      reason: reason || null,
+      reasonPresent: Boolean(reason),
       replayedAt: new Date().toISOString(),
     }, context);
 
@@ -204,12 +260,48 @@ export class JobManagementService {
     context?: AuditLogContext,
   ) {
     const filter = this.normalizeDlqFilter(options);
-    const jobs = await this.getFilteredDlqJobs(filter);
+    let jobs: Job<NotificationJobData>[];
+    try {
+      jobs = await this.getFilteredDlqJobs(filter, MAX_REPLAY_BATCH_SIZE);
+    } catch (error) {
+      await this.auditLogService.logNotificationDlqReplay(
+        actorId,
+        {
+          replayType: 'bulk',
+          queue: NOTIFICATION_QUEUE,
+          filters: {
+            failedAfter: filter.failedAfter,
+            failedBefore: filter.failedBefore,
+            jobIdCount: filter.jobIds?.length ?? 0,
+            searchPresent: Boolean(filter.search),
+          },
+          targetJobIds: [],
+          outcomes: [{ outcome: 'failed', reason: 'queue_unavailable' }],
+          summary: {
+            attempted: 0,
+            replayed: 0,
+            deduplicated: 0,
+            failed: 1,
+            noOp: false,
+          },
+        },
+        context,
+      );
+      throw error;
+    }
     const operationId = this.buildOperationId('bulk-replay', actorId);
     const outcomes: DlqReplayOutcome[] = [];
 
     for (const job of jobs) {
-      outcomes.push(await this.replayJobSafely(job));
+      outcomes.push(
+        await this.replayJobSafely(job).catch<DlqReplayOutcome>(() => ({
+          jobId: String(job.id),
+          originalJobId: this.getOriginalJobId(job),
+          replayJobId: this.buildReplayJobId(job),
+          outcome: 'failed',
+          error: 'operation_failed',
+        })),
+      );
     }
 
     const summary = this.buildReplaySummary(outcomes);
@@ -218,10 +310,15 @@ export class JobManagementService {
       replayType: 'bulk',
       queue: NOTIFICATION_QUEUE,
       operationId,
-      filters: filter,
+      filters: {
+        failedAfter: filter.failedAfter,
+        failedBefore: filter.failedBefore,
+        jobIdCount: filter.jobIds?.length ?? 0,
+        searchPresent: Boolean(filter.search),
+      },
       targetJobIds: jobs.map((job) => String(job.id)),
       targetJobs: jobs.map((job) => this.toAuditTarget(job)),
-      outcomes: outcomes.map(toAuditRecord),
+      outcomes: outcomes.map((outcome) => this.toAuditOutcome(outcome)),
       summary,
       replayedAt: new Date().toISOString(),
     }, context);
@@ -231,6 +328,8 @@ export class JobManagementService {
     return {
       operationId,
       ...summary,
+      batchSize: MAX_REPLAY_BATCH_SIZE,
+      hasMore: jobs.length === MAX_REPLAY_BATCH_SIZE,
       outcomes,
     };
   }
@@ -267,7 +366,7 @@ export class JobManagementService {
         cleanupType: useRetentionMode ? 'retention' : 'bulk',
         queue: NOTIFICATION_DLQ,
         operationId,
-        filters: result.filters,
+        filters: { ...result.filters },
         targetJobIds: result.targetJobIds,
         targetJobs: result.targetJobs,
         outcomes: result.outcomes.map(toAuditRecord),
@@ -376,8 +475,23 @@ export class JobManagementService {
     return true;
   }
 
-  private async getFilteredDlqJobs(filter?: DlqJobFilter) {
-    const jobs = await this.dlq.getJobs(this.dlqStates);
+  private async getFilteredDlqJobs(
+    filter?: DlqJobFilter,
+    limit?: number,
+  ): Promise<Job<NotificationJobData>[]> {
+    let jobs: Job<NotificationJobData>[];
+    if (limit !== undefined && filter?.jobIds?.length) {
+      const requestedIds = filter.jobIds.slice(0, limit ?? filter.jobIds.length);
+      jobs = (
+        await Promise.all(requestedIds.map((id) => this.dlq.getJob(id)))
+      ).filter((job): job is Job<NotificationJobData> => Boolean(job));
+    } else {
+      jobs = await this.dlq.getJobs(
+        this.dlqStates,
+        0,
+        limit === undefined ? -1 : limit - 1,
+      );
+    }
     return filter ? jobs.filter((job) => this.matchesDlqFilter(job, filter)) : jobs;
   }
 
@@ -398,9 +512,17 @@ export class JobManagementService {
       jobId: String(job.id),
       originalJobId: this.getOriginalJobId(job),
       type: job.data.type,
-      userId: job.data.userId,
       failedAt: job.data._meta?.failedAt || null,
-      lastError: job.data._meta?.lastError || null,
+    };
+  }
+
+  private toAuditOutcome(outcome: DlqReplayOutcome): Record<string, unknown> {
+    return {
+      jobId: outcome.jobId,
+      originalJobId: outcome.originalJobId,
+      replayJobId: outcome.replayJobId,
+      outcome: outcome.outcome,
+      ...(outcome.error ? { reason: 'operation_failed' } : {}),
     };
   }
 
@@ -493,12 +615,60 @@ export class JobManagementService {
       };
     }
 
-    const { _meta, ...payload } = job.data;
+    if (job.data._meta?.failureClass === 'permanent' || this.hasPermanentFailure(job)) {
+      return {
+        jobId,
+        originalJobId,
+        replayJobId,
+        outcome: 'failed',
+        error: 'permanent_failure',
+      };
+    }
+
+    let replayPayload: NotificationJobData;
+    try {
+      replayPayload = parseNotificationJobData(job.data);
+    } catch {
+      return {
+        jobId,
+        originalJobId,
+        replayJobId,
+        outcome: 'failed',
+        error: 'invalid_notification_event',
+      };
+    }
+
+    const blockReason =
+      await this.emailNotificationService.getEmailDeliveryBlockReason(replayPayload);
+    if (blockReason === 'already_delivered') {
+      await this.markJobAsReplayed(job, replayJobId, 'deduplicated');
+      await job.remove();
+      return {
+        jobId,
+        originalJobId,
+        replayJobId,
+        outcome: 'deduplicated',
+        existingJobId: replayJobId,
+      };
+    }
+    if (blockReason) {
+      return {
+        jobId,
+        originalJobId,
+        replayJobId,
+        outcome: 'failed',
+        error: blockReason,
+      };
+    }
+
+    const { _meta, ...queuePayload } = replayPayload;
 
     try {
-      const newJob = await this.mainQueue.add('send-notification', payload, {
-        jobId: replayJobId,
-      });
+      const newJob = await this.mainQueue.add(
+        'send-notification',
+        queuePayload,
+        { jobId: replayJobId },
+      );
       await this.markJobAsReplayed(job, replayJobId, 'replayed');
       try {
         await job.remove();
@@ -532,6 +702,12 @@ export class JobManagementService {
         error: error instanceof Error ? error.message : 'replay failed',
       };
     }
+  }
+
+  private hasPermanentFailure(job: Job<NotificationJobData>): boolean {
+    return /invalid (?:email|e-?mail address|recipient)|recipient (?:address )?(?:rejected|invalid)|mailbox unavailable/i.test(
+      job.data._meta?.lastError || '',
+    );
   }
 
   private async markJobAsReplayed(

@@ -546,11 +546,12 @@ export class AuditLogService {
       };
       outcomes?: Array<Record<string, unknown>>;
       reason?: string | null;
+      reasonPresent?: boolean;
       replayedAt?: string;
     },
     context?: AuditLogContext,
   ): Promise<void> {
-    await this.log( {
+    await this.logRequired({
       actionType: AuditActionType.NOTIFICATION_DLQ_REPLAY,
       metadata: {
         entityType: 'notification_dlq',
@@ -575,6 +576,18 @@ export class AuditLogService {
       queue: string;
       operationId?: string;
       targetJobIds?: string[];
+      targetJobs?: Array<Record<string, unknown>>;
+      filters?: Record<string, unknown>;
+      outcomes?: Array<Record<string, unknown>>;
+      summary?: {
+        attempted: number;
+        removed: number;
+        failed: number;
+        noOp: boolean;
+      };
+      retentionDays?: number;
+      batchSize?: number;
+      dryRun?: boolean;
       removedCount?: number;
       retainedCount?: number;
       cutoff?: string;

@@ -28,6 +28,7 @@ export interface NotificationJobData {
   locale?: NotificationCopyLocale;
   title: string;
   message: string;
+  notificationId?: string;
   metadata?: any;
   conversationPriority?: boolean;
   correlationId?: string;
@@ -39,7 +40,34 @@ export interface NotificationJobData {
     replayJobId?: string;
     replayedAt?: string;
     replayOutcome?: 'replayed' | 'deduplicated';
+    failureClass?: 'permanent' | 'transient';
   };
+}
+
+export function classifyNotificationFailure(
+  error: unknown,
+): 'permanent' | 'transient' {
+  if (!error || typeof error !== 'object') return 'transient';
+
+  const candidate = error as {
+    code?: unknown;
+    responseCode?: unknown;
+    statusCode?: unknown;
+  };
+  const code =
+    typeof candidate.code === 'string' ? candidate.code.toUpperCase() : '';
+  const responseCode = Number(candidate.responseCode);
+
+  if (
+    (Number.isInteger(responseCode) &&
+      responseCode >= 500 &&
+      responseCode < 600) ||
+    ['EENVELOPE', 'EINVAL', 'MAIL_INVALID_RECIPIENT'].includes(code)
+  ) {
+    return 'permanent';
+  }
+
+  return 'transient';
 }
 
 @Processor(NOTIFICATION_QUEUE, {
@@ -212,6 +240,7 @@ export class NotificationProcessor extends WorkerHost {
             failedAt: new Date().toISOString(),
             attemptsMade: job.attemptsMade,
             lastError: error.message,
+            failureClass: classifyNotificationFailure(error),
           },
         },
         {

@@ -1,0 +1,12 @@
+{
+  "id": "fixture-notification-1",
+  "userId": "fixture-user-1",
+  "type": "comment_reply",
+  "title": "New reply",
+  "message": "A reply is available",
+  "metadata": {
+    "commentId": "fixture-comment-1"
+  },
+  "isRead": false,
+  "createdAt": "2026-01-02T03:04:05.000Z"
+}

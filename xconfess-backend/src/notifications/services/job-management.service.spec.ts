@@ -10,6 +10,7 @@ import {
 } from '../processors/notification.processor';
 import { AuditLogService } from '../../audit-log/audit-log.service';
 import { AppLogger } from '../../logger/logger.service';
+import { EmailNotificationService } from './email-notification.service';
 
 type MockJob = {
   id: string;
@@ -115,6 +116,12 @@ describe('JobManagementService', () => {
           provide: AppLogger,
           useValue: appLogger,
         },
+        {
+          provide: EmailNotificationService,
+          useValue: {
+            getEmailDeliveryBlockReason: jest.fn().mockResolvedValue(null),
+          },
+        },
       ],
     }).compile();
 
@@ -180,7 +187,9 @@ describe('JobManagementService', () => {
     const replayableJob = buildJob('dlq-1');
     const duplicateJob = buildJob('dlq-2');
 
-    dlqQueue.getJobs.mockResolvedValue([replayableJob as any, duplicateJob as any]);
+    dlqQueue.getJob
+      .mockResolvedValueOnce(replayableJob as any)
+      .mockResolvedValueOnce(duplicateJob as any);
     mainQueue.getJob
       .mockResolvedValueOnce(null as any)
       .mockResolvedValueOnce({ id: 'dlq-replay:orig-dlq-2' } as any);
@@ -203,6 +212,7 @@ describe('JobManagementService', () => {
       failed: 0,
       noOp: false,
     });
+
     expect(mainQueue.add).toHaveBeenCalledWith(
       'send-notification',
       expect.objectContaining({
@@ -261,6 +271,78 @@ describe('JobManagementService', () => {
         userAgent: 'jest',
       }),
     );
+  });
+
+  it('does not retry permanently failed notifications and audits a redacted outcome', async () => {
+    const permanentJob = buildJob('dlq-permanent');
+    permanentJob.data._meta = {
+      ...permanentJob.data._meta!,
+      failureClass: 'permanent',
+      lastError: '550 invalid recipient private@example.test',
+    };
+    dlqQueue.getJob.mockResolvedValue(permanentJob as any);
+
+    const result = await service.replayDlqJob('dlq-permanent', '42');
+
+    expect(result.outcome).toBe('failed');
+    expect(mainQueue.add).not.toHaveBeenCalled();
+    expect(permanentJob.remove).not.toHaveBeenCalled();
+    expect(auditLogService.logNotificationDlqReplay).toHaveBeenCalledWith(
+      '42',
+      expect.objectContaining({
+        outcomes: [
+          expect.objectContaining({
+            outcome: 'failed',
+            reason: 'operation_failed',
+          }),
+        ],
+      }),
+      undefined,
+    );
+    const auditPayload = auditLogService.logNotificationDlqReplay.mock.calls[0][1];
+    expect(JSON.stringify(auditPayload)).not.toContain('private@example.test');
+  });
+
+  it('audits a failed preference recheck without exposing the underlying error', async () => {
+    const retryableJob = buildJob('dlq-current-policy');
+    dlqQueue.getJob.mockResolvedValue(retryableJob as any);
+    const validator = (
+      service as unknown as {
+        emailNotificationService: EmailNotificationService;
+      }
+    ).emailNotificationService;
+    jest
+      .spyOn(validator, 'getEmailDeliveryBlockReason')
+      .mockRejectedValue(new Error('database connection includes private data'));
+
+    const result = await service.replayDlqJob('dlq-current-policy', '42');
+
+    expect(result.outcome).toBe('failed');
+    expect(mainQueue.add).not.toHaveBeenCalled();
+    const auditPayload = auditLogService.logNotificationDlqReplay.mock.calls[0][1];
+    expect(JSON.stringify(auditPayload)).not.toContain('private data');
+  });
+
+  it('does not enqueue a retry after the current consent or channel policy blocks it', async () => {
+    const policyBlockedJob = buildJob('dlq-policy-blocked');
+    dlqQueue.getJob.mockResolvedValue(policyBlockedJob as any);
+    const validator = (
+      service as unknown as {
+        emailNotificationService: EmailNotificationService;
+      }
+    ).emailNotificationService;
+    jest
+      .spyOn(validator, 'getEmailDeliveryBlockReason')
+      .mockResolvedValue('consent_withdrawn');
+
+    const result = await service.replayDlqJob('dlq-policy-blocked', '42');
+
+    expect(result.outcome).toBe('failed');
+    expect(mainQueue.add).not.toHaveBeenCalled();
+    expect(policyBlockedJob.remove).not.toHaveBeenCalled();
+    expect(auditLogService.logNotificationDlqReplay).toHaveBeenCalled();
+    const auditPayload = auditLogService.logNotificationDlqReplay.mock.calls[0][1];
+    expect(JSON.stringify(auditPayload)).not.toContain('consent_withdrawn');
   });
 
   it('records partial success for cleanup drain operations', async () => {
@@ -359,7 +441,7 @@ describe('JobManagementService', () => {
       },
     });
 
-    dlqQueue.getJobs.mockResolvedValue([staleReplayedJob as any]);
+    dlqQueue.getJob.mockResolvedValueOnce(staleReplayedJob as any);
 
     const result = await service.replayDlqJobsBulk(
       '18',
@@ -384,7 +466,7 @@ describe('JobManagementService', () => {
           expect.objectContaining({
             jobId: 'dlq-5',
             outcome: 'deduplicated',
-            existingJobId: 'dlq-replay:orig-dlq-5',
+            replayJobId: 'dlq-replay:orig-dlq-5',
           }),
         ]),
       }),

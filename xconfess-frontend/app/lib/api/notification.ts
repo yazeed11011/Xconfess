@@ -1,7 +1,12 @@
 // lib/api/notification.ts
 
 import apiClient from "./client";
-import { NotificationFilter, PaginatedNotifications, NotificationPreferences } from "@/app/types/notifications";
+import {
+  NotificationFilter,
+  PaginatedNotifications,
+  NotificationPreferences,
+  parsePaginatedNotifications,
+} from "@/app/types/notifications";
 
 export interface NotificationDeliveryReceipt {
   state: "queued" | "delivered" | "failed" | "suppressed" | "not_requested";
@@ -17,8 +22,8 @@ class NotificationAPIClient {
     params.append("limit", String(filter?.limit || 20));
 
     // Notice we skip the /api prefix because apiClient's baseURL handles it
-    const response = await apiClient.get<PaginatedNotifications>(`/notifications?${params.toString()}`);
-    return response.data;
+    const response = await apiClient.get<unknown>(`/notifications?${params.toString()}`);
+    return parsePaginatedNotifications(response.data);
   }
 
   async markAsRead(id: string): Promise<void> {
